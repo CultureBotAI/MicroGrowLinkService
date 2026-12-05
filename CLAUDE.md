@@ -7,7 +7,7 @@ repository.
 
 MicroGrowLinkService is a Gradio web application for predicting optimal growth media for
 microorganisms based on their traits. It's part of the KG-Microbe project under KG-Hub and uses a
-KOGUT (Knowledge Graph Universal Transformer) model trained on the KG-Microbe knowledge graph.
+KOGUT model trained on the KG-Microbe knowledge graph.
 
 Users select microbial traits (`FEATURE_CATEGORIES` in config.py, plus isolation source) and
 receive ranked growth media with confidence levels and similar taxa. The UI can also fill traits
@@ -17,8 +17,9 @@ from an NCBITaxon or BacDive ID and assess a trait profile's information content
 
 The model runs in-process: `src/predict.py` loads the KOGUT checkpoint with PyTorch. Nothing calls
 MicroGrowLink's environment or prediction script. A prediction runs `predict_media()` →
-`build_feature_string()` → `validate_features()` (errors stop here) → `MicroGrowPredictor.predict()`
-→ `format_predictions_for_display()` → `find_similar_taxa()`.
+`initialize_predictor()` (when there is no predictor or Device changed; any `validate_paths()`
+error stops here) → `build_feature_string()` → `validate_features()` (errors stop here) →
+`MicroGrowPredictor.predict()` → `format_predictions_for_display()` → `find_similar_taxa()`.
 
 ### Component Responsibilities
 
@@ -58,6 +59,8 @@ Google Drive):
 `src/predict.py`, `src/similar_taxa.py`, `src/taxon_lookup.py` and the hierarchy script read
 `merged-kg_nodes.tsv` and `merged-kg_edges.tsv` from `../MicroGrowLink/data/`. `setup.py`
 extracts those TSVs into this repository's `data/` instead, where the app does not read them.
+MicroGrowLink keeps nothing under `data/` in git, so a fresh clone lacks them: create
+`../MicroGrowLink/data/` and copy or symlink `data/merged-kg_*.tsv` into it (see Installation).
 
 ### Feature Validation
 
@@ -92,6 +95,9 @@ uv sync
 
 # Download model and data from Google Drive into models/ and data/ (asks to confirm, ~615 MB)
 python setup.py
+
+# The app reads the KG TSVs from ../MicroGrowLink/data/, not data/: link them there
+mkdir -p ../MicroGrowLink/data && ln -s "$PWD"/data/merged-kg_*.tsv ../MicroGrowLink/data/
 
 # Verify paths in config.py point to correct locations
 uv run python -c "import config; print('\n'.join(config.validate_paths()) or 'Paths OK')"
@@ -135,10 +141,15 @@ uv sync --upgrade
   `predict()` but ignored, so a different model variant needs `config.DEFAULT_HIDDEN_DIM` changed.
 - `app.py` keeps one global `predictor`, created on the first prediction and re-created only when
   the Device option changes.
+- Each prediction still loads KG TSVs into a new in-memory DuckDB: `merged-kg_nodes.tsv` up to
+  three times (`_get_labels()` from `predict()` and `format_predictions_for_display()`, then
+  `get_labels()` from `format_similar_taxa_for_display()`) and `merged-kg_edges.tsv` once
+  (`find_similar_taxa()`).
 
 ### Error Handling
 
-- Configuration errors shown at startup but don't block app launch
+- Configuration errors shown at startup but don't block app launch; any `validate_paths()` error
+  blocks every prediction (`initialize_predictor()`)
 - Feature validation errors displayed to user before prediction, which they block
 - Prediction failures caught and displayed with helpful messages
 
@@ -156,7 +167,9 @@ To add new feature categories:
 
 ### Model Selection
 
-Currently hardcoded to KOGUT (`config.MODEL_TYPE`). To support multiple models:
+Currently hardcoded to KOGUT: `MicroGrowPredictor` stores its `model_type` argument but never uses
+it, and `config.MODEL_TYPE` only affects `validate_paths()` and the startup banner. To support
+multiple models:
 1. Add model_type radio button to UI
 2. Update config.py with paths for each model
 3. Pass model_type to MicroGrowPredictor
